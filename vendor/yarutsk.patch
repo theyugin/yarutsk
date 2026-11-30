@@ -350,21 +350,7 @@
          }
  
          if self.indent < col as isize {
-@@ -2459,12 +2555,7 @@
-     /// An indentation is not added if we are inside a flow level or if the last indent is already
-     /// a non-block indent.
-     fn roll_one_col_indent(&mut self) {
--        if self.flow_level == 0
--            && self
--                .indents
--                .last()
--                .map_or(false, |indent| indent.needs_block_end)
--        {
-+        if self.flow_level == 0 && self.indents.last().is_some_and(|x| x.needs_block_end) {
-             self.indents.push(Indent {
-                 indent: self.indent,
-                 needs_block_end: false,
-@@ -2582,7 +2673,7 @@
+@@ -2582,7 +2678,7 @@
  /// Chomping, how final line breaks and trailing empty lines are interpreted.
  ///
  /// See YAML spec 8.1.1.2.

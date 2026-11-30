@@ -7,7 +7,7 @@ This project incorporates source code from the following third-party libraries.
 yaml-rust2
 ----------
 Source:   https://github.com/Ethiraric/yaml-rust2
-Pinned:   v0.11.0 (commit 635ffd17f2bf3c095c8881b53441a7c3d968775f)
+Pinned:   v0.13.2 (commit 9e837cf162ea7869608b27eaf82ecbb656baebe8)
           See vendor/yaml-rust2 (git submodule) and vendor/yarutsk.patch.
 Files:    src/scanner.rs, src/parser.rs, src/char_traits.rs, src/debug.rs
 License:  MIT OR Apache-2.0 (at your option)

@@ -2,7 +2,7 @@
 
 ## What this project is
 
-`yarutsk` is a Python YAML library (PyO3 + Maturin) that round-trips comments, scalar styles, tags, anchors/aliases, blank lines, and explicit doc markers. `src/core/{scanner,parser,char_traits,debug}.rs` are derived from [yaml-rust2](https://github.com/Ethiraric/yaml-rust2) — upstream lives as a git submodule at `vendor/yaml-rust2` (pinned to v0.11.0) and our diff is `vendor/yarutsk.patch`. The build reads the in-tree files directly; the patch + submodule exist for refresh workflow only. See [vendor/VENDORING.md](vendor/VENDORING.md).
+`yarutsk` is a Python YAML library (PyO3 + Maturin) that round-trips comments, scalar styles, tags, anchors/aliases, blank lines, and explicit doc markers. `src/core/{scanner,parser,char_traits,debug}.rs` are derived from [yaml-rust2](https://github.com/Ethiraric/yaml-rust2) — upstream lives as a git submodule at `vendor/yaml-rust2` (pinned to v0.13.2) and our diff is `vendor/yarutsk.patch`. The build reads the in-tree files directly; the patch + submodule exist for refresh workflow only. See [vendor/VENDORING.md](vendor/VENDORING.md).
 
 ## Build & test
 

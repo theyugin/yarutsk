@@ -309,6 +309,13 @@ doc.set_alias("other", "anchor")  # mark value as emitting *anchor
 If an anchor definition is removed or overwritten, dumping restores the anchor
 at its first surviving alias using that alias's resolved value.
 
+An alias is written as `*name` only where that is unambiguous: the anchor is
+declared exactly once in the document and the alias follows the declaration.
+An alias to an anchor declared more than once — or one that precedes the
+declaration it was resolved from, which duplicate keys can bring about — is
+dumped as its resolved value with the anchor declared on it, so the document
+reloads to the same data.
+
 Aliases share Python identity with the anchored container, so mutations
 through any reference are visible through the others — same reference
 semantics as plain Python dicts and lists:

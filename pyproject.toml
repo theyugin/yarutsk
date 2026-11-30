@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.15.0,<2.0"]
+requires = ["maturin>=1.16.0,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -17,6 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Free Threading :: 2 - Beta",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
@@ -72,21 +73,21 @@ indent-style = "space"
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.165.10",
-    "maturin>=1.15.0",
-    "mypy>=2.3.1",
-    "pre-commit>=4.6.2",
-    "pytest>=9.1.1",
-    "pyyaml>=6.0.3",
-    "ruff>=0.16.4",
-    "types-pyyaml>=6.0.12.20260815",
+    "hypothesis>=6.170.24",
+    "maturin>=1.16.0",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pyyaml>=6.0.4",
+    "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 benchmark = [
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.4",
     "ruamel.yaml>=0.18",
-    "pytest-benchmark[histogram]>=5.3.0",
+    "pytest-benchmark[histogram]>=5.3.1",
 ]
 docs = [
     "mkdocs>=1.6.1",
-    "mkdocs-material>=9.7.7",
+    "mkdocs-material>=9.8.2",
 ]

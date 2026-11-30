@@ -235,6 +235,13 @@ impl YamlNode {
         "Read the number of blank lines preceding this node in its parent.",
         copy u8
     );
+    node_accessor!(
+        anchor,
+        anchor,
+        set_anchor,
+        "Read the anchor name declared on this node, if any.",
+        optstr
+    );
 }
 
 /// How a scalar value was written in the source.

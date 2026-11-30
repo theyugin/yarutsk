@@ -639,6 +639,22 @@ class TestBlankLinePreservation:
         out2 = yarutsk.dumps(yarutsk.loads(out1))
         assert out1 == out2
 
+    def test_explicit_key_value_line_is_not_counted_as_blank(self) -> None:
+        # Regression: the `:` introducing the value of a flow-collection or
+        # block-scalar key sits on its own line in emitted output. Counting it
+        # as a blank line made every re-emit add another blank line. Found by
+        # idempotent_emit fuzz target on inputs
+        # "{ first: Sammy, last: Sosa }:\n# Statistics:\n  hr:  # Homt\n--- |…"
+        # and "? |\n: - p".
+        for src in (
+            "{ first: Sammy, last: Sosa }:\n# Statistics:\n  hr:  # Homt\n--- |\n  x\n",
+            "? |\n: - 1\n---\n",
+            "{}:\n :\n---\n",
+        ):
+            out1 = yarutsk.dumps_all(yarutsk.loads_all(src))
+            out2 = yarutsk.dumps_all(yarutsk.loads_all(out1))
+            assert out1 == out2
+
     def test_mapping_setitem_preserves_blank_lines(self) -> None:
         # Reassigning an existing key via __setitem__ preserves the blank line
         # that preceded it — parity with sequence __setitem__.
@@ -896,6 +912,40 @@ class TestAnchorAliasRoundTrip:
         doc = yarutsk.loads(src)
         assert isinstance(doc, yarutsk.YamlMapping)
         assert doc["y"] == "value"
+
+    def test_block_collection_key_keeps_anchor(self) -> None:
+        # Regression: a block mapping or sequence used as an explicit key is
+        # rendered by a nested emitter pass that never wrote the collection's
+        # anchor, so `? &k` keys lost it and a later `*k` was left dangling.
+        # Found by the roundtrip and idempotent_emit fuzz targets.
+        for src in ("? &k\n  a: 1\n: v\nother: *k\n", "? &k\n  - a\n  - b\n: v\nother: *k\n"):
+            doc = yarutsk.loads(src)
+            assert isinstance(doc, yarutsk.YamlMapping)
+            assert doc["other"] is not None
+            assert yarutsk.dumps(doc) == src
+
+    def test_aliases_of_redefined_anchors_are_expanded(self) -> None:
+        # Regression: duplicate keys keep their first-seen position, so once an
+        # anchor is declared more than once the surviving declarations can be
+        # emitted out of source order, and a `*name` resolved to a different
+        # declaration than it had been loaded from. The same reordering can
+        # place an alias before the single declaration it was resolved from.
+        # Such aliases are now emitted as the anchored value. Found by
+        # idempotent_emit fuzz target on input
+        # "{ &:a`.a, &b b &:a`.a, &b bYY, *b, &?}".
+        for src in (
+            "{ &:a`.a, &b b &:a`.a, &b bYY, *b, &?}\n",
+            "{&b,&b Y,*b}\n",
+            "&a : &b b\n*b : &b\n*b :\n",
+            "{ b: &v x, c: *v, a: &v y }\n",
+            ":\n? &a a\n: *a\n: *a\n",
+            "{&a,&b b: *b,:[*b]}\n",
+        ):
+            before = [doc.to_python() for doc in yarutsk.loads_all(src)]
+            out1 = yarutsk.dumps_all(yarutsk.loads_all(src))
+            out2 = yarutsk.dumps_all(yarutsk.loads_all(out1))
+            assert out1 == out2
+            assert [doc.to_python() for doc in yarutsk.loads_all(out1)] == before
 
     def test_integer_anchor_and_alias(self) -> None:
         src = dedent("""\
@@ -1374,3 +1424,34 @@ class TestStreamRoundTrip:
         buf = io.BytesIO()
         yarutsk.dump_all(docs, buf)
         assert buf.getvalue() == src
+
+    def test_empty_root_block_scalar_before_next_document(self) -> None:
+        # Regression: a tagged block scalar whose value is not a string has no
+        # content to emit, and at the document root the scanner then took the
+        # following document marker as block content, dropping a document on
+        # re-parse. The value is written as a plain scalar instead. Found by
+        # fuzzing on input "!!null |\n b\n---".
+        src = "!!null |\n  b\n---\nx: 1\n"
+        out1 = yarutsk.dumps_all(yarutsk.loads_all(src))
+        assert out1 == "---\n!!null null\n---\nx: 1\n"
+        out2 = yarutsk.dumps_all(yarutsk.loads_all(out1))
+        assert out2 == out1
+        assert len(list(yarutsk.loads_all(out1))) == 2
+        # Nothing follows a trailing block scalar: it keeps its style.
+        assert yarutsk.dumps_all(yarutsk.loads_all("!!null |\n  b\n")) == "!!null |-\n"
+
+    def test_empty_root_block_scalar_mid_stream(self) -> None:
+        # dump_all emits one document at a time, so it cannot see the document
+        # after this one unless it waits for it — which it does for exactly
+        # this shape. Documents after it must still all be emitted, and the
+        # last one keeps its style when nothing follows it.
+        src = "a: 1\n---\n!!null |\n  b\n---\nx: 1\n---\n!!null |\n  c\n"
+        docs = list(yarutsk.loads_all(src))
+        out1 = yarutsk.dumps_all(docs)
+        assert out1 == "---\na: 1\n---\n!!null null\n---\nx: 1\n---\n!!null |-\n"
+        assert yarutsk.dumps_all(yarutsk.loads_all(out1)) == out1
+        buf = io.StringIO()
+        yarutsk.dump_all(iter(docs), buf)
+        assert buf.getvalue() == out1
+        # A blank-content-only block scalar is the same shape.
+        assert yarutsk.dumps_all(yarutsk.loads_all("a: 1\n---\n|+\n")) == "---\na: 1\n---\n|+\n\n"

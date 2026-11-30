@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
+### Fixed
+- Keep anchors and tags on block collections used as explicit keys (`? &k`); later `*k` aliases no longer dangle.
+- Stop counting the `:` line of an explicit key's value as a blank line, which round trips grew on every pass.
+- Dump aliases the emitter cannot write unambiguously — an anchor declared more than once, or an alias ahead of its declaration — as their resolved value.
+- Stop an empty root block scalar (`!!null |`) from swallowing the document marker after it.
+
+### Changed
+- Python 3.15 and free-threaded 3.15t join the test and release wheel matrices and the trove classifiers; the 3.15-prerelease CI job is retired.
+- PyO3 0.30.1; `YamlNode` drops `skip_from_py_object`, now the default.
+- Dependency floors raised to the locked versions (maturin 1.16, mypy 2.4.1, pytest 9.2, ruff 0.17.6, indexmap 2.14.2); `astral-sh/setup-uv` pinned to v10.4.0.
+
+### Internal
+- Vendored yaml-rust2 v0.11.0 → v0.13.2; the patch is one hunk smaller.
+- Fixed the `clippy::assert_is_empty` (Rust 1.99) and `used_underscore_items` (Rust 1.100) lints that broke the `Rust lint` CI job.
+- Emission fixed point validated on ~98M mutated inputs with no failures (previously ~1,600 per million); every reported fuzz crash has a regression test. The weekly fuzz job remains the final arbiter.
+
 ## [0.9.1] - 2026-09-05
 
 ### Fixed

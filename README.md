@@ -41,7 +41,7 @@ print(out.getvalue())
 `YamlMapping` and `YamlSequence` implement the dict/list protocols (subscript, iteration, `len`, `in`, etc.) but are not `dict`/`list` subclasses. Call `doc.to_python()` (recursive) for a plain `dict`/`list` — needed for `json.dumps`, pydantic, msgspec, cattrs, and other libraries that type-check input strictly.
 
 Python 3.12+ required. Pre-built wheels cover Linux, macOS, and Windows on
-x86_64 and ARM64, including free-threaded CPython 3.14t.
+x86_64 and ARM64, including free-threaded CPython 3.14t and 3.15t.
 
 ## What's preserved
 

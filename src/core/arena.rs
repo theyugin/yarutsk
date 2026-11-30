@@ -258,7 +258,10 @@ impl ArenaDocument {
         let root = completed
             .pop()
             .expect("every YAML document has one lowered root");
-        debug_assert!(completed.is_empty());
+        debug_assert!(
+            completed.is_empty(),
+            "unattached arena nodes: {completed:?}"
+        );
         ArenaDocument { nodes, root, meta }
     }
 }
@@ -312,6 +315,9 @@ mod tests {
             "root:\n  child:\n    grandchild: null\n",
             "anchor: &shared\n  value: 1\nalias: *shared\n",
             "- a: 1\n  b: 2\n- [x, y]\n",
+            "? &k\n  a: 1\n: v\nother: *k\n",
+            "? &k\n  - a\n  - b\n: v\n",
+            "? &k !!map\n  a: 1\n: v\n",
         ];
         for source in cases {
             let parsed = parse_str(source, None).unwrap();
