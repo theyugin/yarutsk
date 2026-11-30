@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - Python 3.15 and free-threaded 3.15t join the test and release wheel matrices and the trove classifiers; the 3.15-prerelease CI job is retired.
 - PyO3 0.30.1; `YamlNode` drops `skip_from_py_object`, now the default.
-- Dependency floors raised to the locked versions (maturin 1.16, mypy 2.4.1, pytest 9.2, ruff 0.17.6, indexmap 2.14.2); `astral-sh/setup-uv` v10.
+- Dependency floors raised to the locked versions (maturin 1.16, mypy 2.4.1, pytest 9.2, ruff 0.17.6, indexmap 2.14.2); `astral-sh/setup-uv` pinned to v10.4.0.
 
 ### Internal
 - Vendored yaml-rust2 v0.11.0 → v0.13.2; the patch is one hunk smaller.
