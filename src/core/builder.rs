@@ -71,6 +71,11 @@ pub struct Builder {
     /// the whole subtree (avoids quadratic memory blow-up for docs with many
     /// aliases of large blocks).
     anchor_table: HashMap<String, Arc<YamlNode>>,
+    /// Anchors declared in the current document. Reset on `DocumentStart` so
+    /// redefinition detection is scoped per document, like YAML anchors are.
+    doc_anchors: HashSet<String>,
+    /// Anchors declared more than once in the current document.
+    redefined_anchors: HashSet<String>,
 }
 
 enum Frame {
@@ -220,6 +225,154 @@ fn map_scalar_style(style: TScalarStyle) -> ScalarStyle {
     }
 }
 
+/// Work items for [`expand_ambiguous_aliases`]'s explicit stack. Entries are a
+/// separate task so that each one's key, complex key, and value are handled
+/// before the next entry begins, the way the emitter lowers them.
+enum AliasTask<'a> {
+    Node(&'a mut YamlNode),
+    Entry(&'a mut YamlEntry),
+}
+
+/// Every anchor name still declared anywhere in `root`.
+fn declared_anchor_names(root: &YamlNode) -> HashSet<String> {
+    fn node_meta(node: &YamlNode) -> &NodeMeta {
+        match node {
+            YamlNode::Mapping(m) => &m.meta,
+            YamlNode::Sequence(s) => &s.meta,
+            YamlNode::Scalar(s) => &s.meta,
+            YamlNode::Alias { meta, .. } => meta,
+        }
+    }
+    let mut names = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if let Some(name) = &node_meta(node).anchor {
+            names.insert(name.clone());
+        }
+        match node {
+            YamlNode::Mapping(mapping) => {
+                for entry in mapping.entries.values() {
+                    if let Some(name) = &entry.key_anchor {
+                        names.insert(name.clone());
+                    }
+                    if let Some(key_node) = &entry.key_node {
+                        stack.push(key_node);
+                    }
+                    stack.push(&entry.value);
+                }
+            }
+            YamlNode::Sequence(sequence) => stack.extend(&sequence.items),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Whether an alias to `name` encountered at this point of the walk can be
+/// written as `*name`: the name is not marked for expansion, and either a
+/// declaration has already been passed or none is left in the document at all
+/// (the emitter then restores the anchor at the first surviving alias).
+fn alias_is_unambiguous(
+    name: &str,
+    expanded: &HashSet<String>,
+    declared: &HashSet<String>,
+    present: &HashSet<String>,
+) -> bool {
+    !expanded.contains(name) && (declared.contains(name) || !present.contains(name))
+}
+
+/// Replace every alias the emitter could not write faithfully with the anchored
+/// value, re-declaring the anchor on it.
+///
+/// Two kinds of alias are affected:
+///
+/// * An alias to an anchor declared more than once in its document. Duplicate
+///   keys keep their first-seen position, so the surviving declarations can be
+///   emitted in a different order than in the source, and an emitted `*name`
+///   would resolve to whichever declaration happens to precede it rather than
+///   to the node the alias was resolved to.
+/// * An alias that precedes every declaration of its anchor still present in
+///   the document. The same reordering can place an alias before the
+///   declaration it was resolved from. Emitting it as `*name` needs the anchor
+///   re-declared at the alias, which the emitter does — turning the surviving
+///   declaration into a redefinition on the very next parse.
+///
+/// An alias whose declaration was dropped altogether (by a duplicate key) is
+/// left alone: the emitter restores the anchor at its first surviving alias,
+/// which is then the only declaration, so later aliases of that name remain
+/// faithful.
+fn expand_ambiguous_aliases(root: &mut YamlNode, redefined: &HashSet<String>) {
+    let present = declared_anchor_names(root);
+    // Anchor names whose aliases are expanded, and names whose declaration has
+    // already been passed, in emission order.
+    let mut expanded: HashSet<String> = redefined.clone();
+    let mut declared: HashSet<String> = HashSet::new();
+    // Explicit stack so nesting depth is unbounded.
+    let mut stack: Vec<AliasTask<'_>> = vec![AliasTask::Node(root)];
+    while let Some(task) = stack.pop() {
+        match task {
+            AliasTask::Entry(entry) => {
+                if let Some(name) = entry.key_anchor.as_deref() {
+                    declared.insert(name.to_owned());
+                }
+                if let Some(name) = entry.key_alias.clone()
+                    && !alias_is_unambiguous(&name, &expanded, &declared, &present)
+                {
+                    entry.key_alias = None;
+                    entry.key_anchor = Some(name.clone());
+                    expanded.insert(name);
+                }
+                stack.push(AliasTask::Node(&mut entry.value));
+                if let Some(key_node) = entry.key_node.as_deref_mut() {
+                    stack.push(AliasTask::Node(key_node));
+                }
+            }
+            AliasTask::Node(node) => match node {
+                YamlNode::Mapping(mapping) => {
+                    if let Some(name) = &mapping.meta.anchor {
+                        declared.insert(name.clone());
+                    }
+                    stack.extend(mapping.entries.values_mut().rev().map(AliasTask::Entry));
+                }
+                YamlNode::Sequence(sequence) => {
+                    if let Some(name) = &sequence.meta.anchor {
+                        declared.insert(name.clone());
+                    }
+                    stack.extend(sequence.items.iter_mut().rev().map(AliasTask::Node));
+                }
+                YamlNode::Scalar(scalar) => {
+                    if let Some(name) = &scalar.meta.anchor {
+                        declared.insert(name.clone());
+                    }
+                }
+                YamlNode::Alias {
+                    name,
+                    resolved,
+                    meta,
+                } => {
+                    if alias_is_unambiguous(name, &expanded, &declared, &present) {
+                        continue;
+                    }
+                    let mut value = (**resolved).clone();
+                    // The alias site's own comments and spacing belong to the
+                    // materialised node, as they do for a restored anchor.
+                    let comment_before = meta.comment_before.take();
+                    let comment_inline = meta.comment_inline.take();
+                    let blank_lines_before = meta.blank_lines_before;
+                    value.set_anchor(Some(name.clone()));
+                    value.set_comment_before(comment_before);
+                    value.set_comment_inline(comment_inline);
+                    value.set_blank_lines_before(blank_lines_before);
+                    expanded.insert(name.clone());
+                    *node = value;
+                    // The materialised node may itself contain aliases.
+                    stack.push(AliasTask::Node(node));
+                }
+            },
+        }
+    }
+}
+
 impl Default for Builder {
     fn default() -> Self {
         Self::new()
@@ -241,6 +394,8 @@ impl Builder {
             pending_inline: None,
             last_content_is_block_end: false,
             anchor_table: HashMap::new(),
+            doc_anchors: HashSet::new(),
+            redefined_anchors: HashSet::new(),
         }
     }
 
@@ -390,8 +545,27 @@ impl Builder {
     /// Register a node in the anchor table by name (if `anchor_name` is Some).
     fn register_anchor(&mut self, anchor_name: Option<&str>, node: &YamlNode) {
         if let Some(name) = anchor_name {
+            if !self.doc_anchors.insert(name.to_owned()) {
+                self.redefined_anchors.insert(name.to_owned());
+            }
             self.anchor_table
                 .insert(name.to_owned(), Arc::new(node.clone()));
+        }
+    }
+
+    /// Account for the `:` that introduces a collection value in block context.
+    ///
+    /// The parser reports a block collection's start at its `:` token, which for
+    /// an explicit key (`? <key>`) or a block-scalar key sits on a line of its
+    /// own after the key. That line is content: without this it would be counted
+    /// as a blank line before the value's first child, and every emit/re-parse
+    /// cycle would add another blank line. Simple keys share their line with the
+    /// `:`, so for them this is a no-op.
+    fn note_explicit_key_value_line(&mut self, mark: Marker) {
+        if matches!(self.stack.last(), Some(Frame::Mapping(mf)) if mf.pending.has_key())
+            && self.last_content_line.is_none_or(|line| mark.line() > line)
+        {
+            self.last_content_line = Some(mark.line());
         }
     }
 
@@ -404,6 +578,8 @@ impl Builder {
 
             Event::DocumentStart(explicit, version, tag_dirs) => {
                 self.current_doc_has_root = false;
+                self.doc_anchors.clear();
+                self.redefined_anchors.clear();
                 self.next_meta = DocMetadata {
                     explicit_start: explicit,
                     explicit_end: false,
@@ -430,6 +606,11 @@ impl Builder {
 
             Event::DocumentEnd(explicit_end) => {
                 self.doc_end_count += 1;
+                if self.current_doc_has_root
+                    && let Some(root) = self.docs.last_mut()
+                {
+                    expand_ambiguous_aliases(root, &self.redefined_anchors);
+                }
                 self.current_doc_has_root = false;
                 // The doc root node has been pushed, so `docs_meta` has an entry
                 // for this doc.  Update its end marker.
@@ -449,6 +630,7 @@ impl Builder {
                 if self.stack.is_empty() && (anchor_name.is_some() || tag.is_some()) {
                     self.last_content_line = Some(mark.line());
                 }
+                self.note_explicit_key_value_line(mark);
                 let is_seq_parent = matches!(self.stack.last(), Some(Frame::Sequence(_)));
                 if is_seq_parent {
                     // Only drain before-comments when our parent is a sequence item;
@@ -499,6 +681,7 @@ impl Builder {
                 if self.stack.is_empty() && (anchor_name.is_some() || tag.is_some()) {
                     self.last_content_line = Some(mark.line());
                 }
+                self.note_explicit_key_value_line(mark);
                 let is_seq_parent = matches!(self.stack.last(), Some(Frame::Sequence(_)));
                 if is_seq_parent {
                     let ref_line = mark.line();
@@ -1578,6 +1761,164 @@ mod tests {
     #[test]
     fn rt_sequence_with_comments() {
         rt("- 1  # one\n- 2  # two\n- 3\n");
+    }
+
+    /// The fuzz targets' oracle: parse → emit → parse → emit must be a fixed
+    /// point, and the emitted YAML must reparse with the same document count.
+    fn assert_fixed_point(src: &str) -> String {
+        let first = parse_str(src, None).expect("parse failed");
+        let out1 = emit_docs(&first.docs, &first.docs_meta, 2);
+        let second = parse_str(&out1, None)
+            .unwrap_or_else(|e| panic!("emitted YAML must reparse: {e}\n{out1}"));
+        assert_eq!(
+            first.docs.len(),
+            second.docs.len(),
+            "doc count drift\n{out1}"
+        );
+        let out2 = emit_docs(&second.docs, &second.docs_meta, 2);
+        assert_eq!(
+            out1, out2,
+            "emit not idempotent\n---first---\n{out1}\n---second---\n{out2}\n"
+        );
+        out1
+    }
+
+    #[test]
+    fn block_collection_key_keeps_anchor_and_tag() {
+        // A block mapping or sequence used as an explicit key is rendered by a
+        // nested emitter run that never writes the collection's anchor or tag,
+        // so `? &k` keys lost them and a later `*k` was left dangling. Found by
+        // the roundtrip and idempotent_emit fuzz targets.
+        rt("? &k\n  a: 1\n: v\nother: *k\n");
+        rt("? &k\n  - a\n  - b\n: v\nother: *k\n");
+        rt("? &k !!map\n  a: 1\n: v\n");
+        assert_fixed_point("? &a \n : *a\n");
+        assert_fixed_point("? &a\n- *a\n");
+    }
+
+    #[test]
+    fn explicit_key_value_line_is_not_counted_as_blank() {
+        // The `:` introducing the value of a flow-collection or block-scalar key
+        // sits on its own line in emitted output. It is content, not a blank line
+        // before the value's first child; counting it made every re-emit add
+        // another blank line. Found by the idempotent_emit fuzz target.
+        assert_fixed_point(
+            "{ first: Sammy, last: Sosa }:\n# Statistics:\n  hr:  # Homt\n--- |\n  x\n",
+        );
+        assert_fixed_point("? |\n: - 1\n---\n");
+        assert_fixed_point("{}:\n :\n---\n");
+
+        let hr = |src: &str| {
+            let root = parse_one(src);
+            let YamlNode::Mapping(outer) = &root else {
+                panic!("expected a mapping root");
+            };
+            let YamlNode::Mapping(inner) = &outer.entries[0].value else {
+                panic!("expected a mapping value");
+            };
+            inner.entries[0].value.blank_lines_before()
+        };
+        assert_eq!(hr("? {a: 1}\n:\n  # c\n  hr: 65\n"), 0);
+        assert_eq!(hr("{a: 1}:\n\n  hr: 65\n"), 1);
+        assert_eq!(hr("{a: 1}:\n  hr: 65\n"), 0);
+    }
+
+    #[test]
+    fn aliases_of_redefined_anchors_are_expanded() {
+        // Duplicate keys keep their first-seen position, so once an anchor is
+        // declared more than once the surviving declarations can be emitted in
+        // a different order than in the source, and a `*name` would resolve to
+        // another declaration than the one it was resolved to. Such aliases are
+        // emitted as the anchored value. Found by the idempotent_emit fuzz
+        // target on input "{ &:a`.a, &b b &:a`.a, &b bYY, *b, &?}".
+        assert_eq!(
+            assert_fixed_point("{ &:a`.a, &b b &:a`.a, &b bYY, *b, &?}\n"),
+            "{&? '': , &b b &:a`.a: , &b bYY: }\n"
+        );
+        for src in [
+            "{&b,&b Y,*b}\n",
+            "{&a,&b a,: &b Y,*b}\n",
+            "&a : &b b\n*b : &b\n*b :\n",
+        ] {
+            assert_fixed_point(src);
+        }
+        assert_eq!(
+            assert_fixed_point("{ b: &v x, c: *v, a: &v y }"),
+            "{b: &v x, c: &v x, a: &v y}\n"
+        );
+    }
+
+    #[test]
+    fn aliases_of_anchors_declared_once_keep_their_spelling() {
+        rt("a: &v [1, 2]\nb: *v\n");
+        // Anchor names are scoped per document: reusing a name in a later
+        // document is not a redefinition.
+        assert_eq!(
+            assert_fixed_point("a: &v 1\n---\nb: &v 2\nc: *v\n"),
+            "---\na: &v 1\n---\nb: &v 2\nc: *v\n"
+        );
+    }
+
+    #[test]
+    fn aliases_before_their_declaration_are_expanded() {
+        // A duplicate key's replacement value keeps the key's first-seen
+        // position, so an alias can end up emitted before the single
+        // declaration it was resolved from. Re-declaring the anchor at the
+        // alias made the next parse see a redefinition. Such aliases are
+        // expanded as well — including inside a materialised container.
+        for src in [
+            ":\n? &a a\n: *a\n: *a\n",
+            "{&a,&b b: *b,:[*b]}\n",
+            "&a\n: &a\n : *a\n: *a\n",
+            "? &a\n : *a\n? &a\n : *a\n",
+        ] {
+            assert_fixed_point(src);
+        }
+        assert_eq!(
+            assert_fixed_point(":\n? &a a\n: *a\n: *a\n"),
+            "'': &a a\n&a a: &a a\n"
+        );
+        assert_eq!(
+            assert_fixed_point("&a\n: &a\n : *a\n: *a\n"),
+            "&a\n'': &a\n  '': &a null\n"
+        );
+    }
+
+    #[test]
+    fn alias_of_dropped_declaration_is_restored_once() {
+        // A duplicate key can remove the anchor's only declaration. The emitter
+        // restores it at the first surviving alias — value or key — which is
+        // then the only declaration, so later aliases keep their spelling.
+        assert_eq!(
+            assert_fixed_point("a: &x 1\na: 2\nb: *x\nc: *x\n"),
+            "a: 2\nb: &x 1\nc: *x\n"
+        );
+        assert_eq!(assert_fixed_point("&x a: 1\na: 2\n*x : 3\n"), "&x a: 3\n");
+    }
+
+    #[test]
+    fn empty_root_block_scalar_before_next_document() {
+        // A tagged block scalar whose value is not a string has no content to
+        // emit. At the document root the scanner then takes the following
+        // document or end marker as block content, so the value is written as a
+        // plain scalar instead. Found by fuzzing on input "!!null |\n b\n---".
+        assert_eq!(
+            assert_fixed_point("!!null |\n b\n---\n"),
+            "---\n!!null null\n---\n\n"
+        );
+        assert_eq!(
+            assert_fixed_point("!!null |\n b\n...\n"),
+            "!!null null\n...\n"
+        );
+        // Nothing follows a trailing block scalar, and nested scalars are
+        // unambiguous as written: both keep their style.
+        assert_eq!(emit("!!null |\n b\n"), "!!null |-\n");
+        assert_eq!(emit("a: !!null |\n  b\n"), "a: !!null |-\n");
+    }
+
+    fn emit(src: &str) -> String {
+        let out = parse_str(src, None).expect("parse failed");
+        emit_docs(&out.docs, &out.docs_meta, 2)
     }
 
     #[test]

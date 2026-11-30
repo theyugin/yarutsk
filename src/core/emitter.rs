@@ -159,7 +159,7 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
             // column `step`, safely inside the block scalar.
             YamlNode::Scalar(s) if is_block_scalar(s) => {
                 let effective = if indent == 0 { self.step } else { indent };
-                self.emit_block_scalar(s, effective, None)?;
+                self.emit_block_scalar(s, effective, None, false)?;
             }
             YamlNode::Scalar(s) => self.emit_scalar(s, flow_context)?,
             YamlNode::Alias { name, .. } => {
@@ -260,13 +260,30 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
             self.out.write_str("? ")?;
             // For block collections, add a newline after `? ` so the content starts
             // on its own line at indent+step, avoiding `?   - item` ambiguity.
+            // The nested emit never writes the collection's anchor/tag (it only
+            // does so at indent 0), so lead the `? ` line with them.
+            let block_key_meta = match key_node.as_ref() {
+                YamlNode::Sequence(s) if s.style == ContainerStyle::Block => Some(&s.meta),
+                YamlNode::Mapping(m) if m.style == ContainerStyle::Block => Some(&m.meta),
+                _ => None,
+            };
+            if let Some(meta) = block_key_meta {
+                if let Some(anchor) = &meta.anchor {
+                    write!(self.out, "&{anchor}")?;
+                }
+                if let Some(tag) = &meta.tag {
+                    if meta.anchor.is_some() {
+                        self.out.write_char(' ')?;
+                    }
+                    write!(self.out, "{}", format_document_tag(tag, self.verbatim_tags))?;
+                }
+                self.out.write_char('\n')?;
+            }
             match key_node.as_ref() {
                 YamlNode::Sequence(s) if s.style == ContainerStyle::Block => {
-                    self.out.write_char('\n')?;
                     self.emit_sequence(s, indent + self.step)?;
                 }
                 YamlNode::Mapping(m) if m.style == ContainerStyle::Block => {
-                    self.out.write_char('\n')?;
                     self.emit_mapping(m, indent + self.step)?;
                 }
                 _ => {
@@ -292,7 +309,7 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
                 },
             };
             self.out.write_str("? ")?;
-            self.emit_block_scalar(&key_scalar, indent + self.step, None)?;
+            self.emit_block_scalar(&key_scalar, indent + self.step, None, false)?;
             self.out.write_str(&indent_str(indent))?;
             self.out.write_char(':')?;
         } else {
@@ -357,7 +374,7 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
                 // Block scalar: indicator goes on the key line; inline comment follows
                 // the indicator (YAML allows `key: |  # comment`).
                 self.out.write_char(' ')?;
-                self.emit_block_scalar(s, indent + self.step, inline)?;
+                self.emit_block_scalar(s, indent + self.step, inline, false)?;
             }
             YamlNode::Scalar(s) => {
                 self.out.write_char(' ')?;
@@ -536,7 +553,7 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
                 }
                 YamlNode::Scalar(scalar) if is_block_scalar(scalar) => {
                     // Block scalar directly in sequence
-                    self.emit_block_scalar(scalar, indent + self.step, inline)?;
+                    self.emit_block_scalar(scalar, indent + self.step, inline, false)?;
                 }
                 YamlNode::Scalar(scalar) => {
                     self.emit_scalar(scalar, false)?;
@@ -632,7 +649,7 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
                     }
                 }
                 YamlNode::Scalar(scalar) if is_block_scalar(scalar) => {
-                    self.emit_block_scalar(scalar, indent + self.step, inline)?;
+                    self.emit_block_scalar(scalar, indent + self.step, inline, false)?;
                 }
                 YamlNode::Scalar(scalar) => {
                     self.emit_scalar(scalar, false)?;
@@ -683,23 +700,22 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
     /// value.  To prevent the YAML parser from re-folding those `\n` separators into
     /// spaces again on re-parse, this function emits a blank "paragraph separator" line
     /// after every non-empty content line that has more content following it.
+    ///
+    /// `followed_by_output` is only ever true for a document's root scalar: another
+    /// document or an explicit end marker comes after it.
     fn emit_block_scalar(
         &mut self,
         s: &YamlScalar,
         indent: usize,
         inline_comment: Option<&str>,
+        followed_by_output: bool,
     ) -> fmt::Result {
         let indicator = if s.style == ScalarStyle::Literal {
             '|'
         } else {
             '>'
         };
-        let content = match &s.value() {
-            ScalarValue::Str(text) => text.as_str(),
-            _ => "",
-        };
-        // Emit all lines except the artifact empty string produced by a trailing '\n'.
-        let lines: Vec<&str> = content.split('\n').collect();
+        let (content, lines, emit_count, has_content_line) = block_scalar_content(s);
         // Choose chomping indicator. Honour the source indicator (`s.chomping`)
         // when it's consistent with the value's trailing-newline count, so that
         // `>+` on a value with exactly one trailing `\n` round-trips as `>+`
@@ -716,14 +732,9 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
         //   Keep   → requires non-empty content (a header newline alone would
         //            otherwise turn an empty value into a newline on reparse)
         let trailing_newlines = content.bytes().rev().take_while(|&b| b == b'\n').count();
-        let emit_count = if content.is_empty() {
-            0
-        } else if content.ends_with('\n') {
-            lines.len() - 1
-        } else {
-            lines.len()
-        };
-        let has_content_line = lines[..emit_count].iter().any(|l| !l.is_empty());
+        if !has_content_line && followed_by_output {
+            return self.emit_block_scalar_as_plain(s, inline_comment);
+        }
         let chomping = match s.chomping {
             Some(Chomping::Strip) if trailing_newlines == 0 => "-",
             Some(Chomping::Clip) if trailing_newlines == 1 && has_content_line => "",
@@ -839,6 +850,30 @@ impl<'w, W: FmtWrite> Emitter<'w, W> {
             }
         }
         Ok(())
+    }
+
+    /// Write a block-styled scalar as a plain scalar instead, keeping its anchor
+    /// and tag.
+    ///
+    /// A block scalar with no non-empty content line has nothing to end it:
+    /// auto-detection looks past its blank lines for the first non-empty one
+    /// and, at the document root (no enclosing container), accepts a column-0
+    /// line as content. The document or end marker that follows would be
+    /// swallowed — and an explicit indentation indicator is rejected outright
+    /// in that position. Nothing follows a trailing block scalar, so only a
+    /// root scalar with more output after it needs this.
+    fn emit_block_scalar_as_plain(
+        &mut self,
+        s: &YamlScalar,
+        inline_comment: Option<&str>,
+    ) -> fmt::Result {
+        self.write_anchor_tag_inline(s.meta.anchor.as_deref(), s.meta.tag.as_deref())?;
+        self.out.write_str(&emit_scalar_value_with_style(
+            s.value(),
+            ScalarStyle::Plain,
+            false,
+        ))?;
+        self.finish_inline_line(inline_comment)
     }
 
     /// Emit a scalar value in the appropriate style.
@@ -1272,6 +1307,38 @@ fn is_block_scalar(s: &YamlScalar) -> bool {
     true
 }
 
+/// A block scalar's text, split for emission: `content` is the text (empty for
+/// values that are not strings), `lines[..count]` are the lines to write (all
+/// but the artifact empty string after a trailing `\n`), and the flag tells
+/// whether any written line is non-empty.
+fn block_scalar_content(s: &YamlScalar) -> (&str, Vec<&str>, usize, bool) {
+    let content = match &s.value() {
+        ScalarValue::Str(text) => text.as_str(),
+        _ => "",
+    };
+    let lines: Vec<&str> = content.split('\n').collect();
+    let count = if content.is_empty() {
+        0
+    } else if content.ends_with('\n') {
+        lines.len() - 1
+    } else {
+        lines.len()
+    };
+    let has_content_line = lines[..count].iter().any(|l| !l.is_empty());
+    (content, lines, count, has_content_line)
+}
+
+/// Whether `node` is a block scalar with no non-empty content line: the one
+/// document-root shape whose emission depends on whether a document marker
+/// follows it (see [`Emitter::emit_block_scalar`]).
+#[must_use]
+pub fn is_empty_block_scalar(node: &YamlNode) -> bool {
+    match node {
+        YamlNode::Scalar(s) if is_block_scalar(s) => !block_scalar_content(s).3,
+        _ => false,
+    }
+}
+
 /// Explicit-stack emitter for the flat arena representation.
 struct ArenaEmitter<'a, 'w, W: FmtWrite> {
     doc: &'a ArenaDocument,
@@ -1367,7 +1434,7 @@ impl<'a, 'w, W: FmtWrite> ArenaEmitter<'a, 'w, W> {
         let mut helper = Emitter::new(self.out, self.step).with_verbatim_tags(self.verbatim_tags);
         if is_block_scalar(scalar) {
             let effective = if indent == 0 { self.step } else { indent };
-            helper.emit_block_scalar(scalar, effective, inline_comment)
+            helper.emit_block_scalar(scalar, effective, inline_comment, false)
         } else {
             helper.emit_scalar(scalar, flow_context)
         }
@@ -1394,7 +1461,7 @@ impl<'a, 'w, W: FmtWrite> ArenaEmitter<'a, 'w, W> {
             self.out.write_str("? ")?;
             let mut helper =
                 Emitter::new(self.out, self.step).with_verbatim_tags(self.verbatim_tags);
-            helper.emit_block_scalar(&scalar, indent + self.step, None)?;
+            helper.emit_block_scalar(&scalar, indent + self.step, None, false)?;
             write!(self.out, "{}:", indent_str(indent))
         } else {
             let meta = NodeMeta {
@@ -1532,6 +1599,25 @@ impl<'a, 'w, W: FmtWrite> ArenaEmitter<'a, 'w, W> {
                             }
                         );
                         if block {
+                            // A block-collection key is rendered on the following
+                            // lines by a nested run at `indent + step`, and that
+                            // run only writes an anchor/tag line at indent 0.
+                            // Lead the `? ` line with them here, or a `? &k` /
+                            // `? !!map` key loses them and a later `*k` dangles.
+                            let meta = self.doc.node(key_id).meta();
+                            if let Some(anchor) = &meta.anchor {
+                                write!(self.out, "&{anchor}")?;
+                            }
+                            if let Some(tag) = &meta.tag {
+                                if meta.anchor.is_some() {
+                                    self.out.write_char(' ')?;
+                                }
+                                write!(
+                                    self.out,
+                                    "{}",
+                                    format_document_tag(tag, self.verbatim_tags)
+                                )?;
+                            }
                             self.out.write_char('\n')?;
                         }
                         let rendered =
@@ -1962,9 +2048,22 @@ pub fn emit_arena_docs_to<W: FmtWrite>(
     indent_step: usize,
     out: &mut W,
 ) -> fmt::Result {
+    emit_arena_docs_inner(docs, indent_step, out, false)
+}
+
+/// `last_followed`: whether more stream output follows the last document. A
+/// caller that emits a stream one document at a time knows this but cannot
+/// express it through `docs`.
+fn emit_arena_docs_inner<W: FmtWrite>(
+    docs: &[ArenaDocument],
+    indent_step: usize,
+    out: &mut W,
+    last_followed: bool,
+) -> fmt::Result {
     let step = if indent_step == 0 { 2 } else { indent_step };
-    for doc in docs {
+    for (index, doc) in docs.iter().enumerate() {
         let meta = &doc.meta;
+        let followed_by_output = meta.explicit_end || index + 1 < docs.len() || last_followed;
         let emits_start_marker = meta.yaml_version.is_some()
             || !meta.tag_directives.is_empty()
             || docs.len() > 1
@@ -1990,7 +2089,12 @@ pub fn emit_arena_docs_to<W: FmtWrite>(
             let mut helper = Emitter::new(&mut tracker, step)
                 .with_verbatim_tags(has_redefined_default_handle(doc));
             if is_block_scalar(scalar) {
-                helper.emit_block_scalar(scalar, step, scalar.meta.comment_inline.as_deref())?;
+                helper.emit_block_scalar(
+                    scalar,
+                    step,
+                    scalar.meta.comment_inline.as_deref(),
+                    followed_by_output,
+                )?;
             } else if scalar.original() == Some("")
                 && scalar.meta.anchor.is_none()
                 && scalar.meta.tag.is_none()
@@ -2025,6 +2129,24 @@ pub fn emit_arena_docs(docs: &[ArenaDocument], indent_step: usize) -> String {
     let mut out = String::with_capacity(256);
     emit_arena_docs_to(docs, indent_step, &mut out).expect("writing to String is infallible");
     out
+}
+
+/// Emit one document of a stream that is written document by document.
+///
+/// `followed` tells the emitter that another document comes after this one in
+/// the output. [`emit_docs_to`] sees every document it emits and infers that
+/// itself; a caller holding one document at a time cannot, and the emitter
+/// needs to know for the one root shape that depends on it — see
+/// [`is_empty_block_scalar`].
+pub fn emit_doc_to<W: FmtWrite>(
+    node: &YamlNode,
+    meta: &DocMetadata,
+    indent_step: usize,
+    out: &mut W,
+    followed: bool,
+) -> fmt::Result {
+    let arena = ArenaDocument::from_yaml(node, meta.clone());
+    emit_arena_docs_inner(std::slice::from_ref(&arena), indent_step, out, followed)
 }
 
 /// Emit a full document list to any `fmt::Write` sink.

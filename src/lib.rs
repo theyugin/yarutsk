@@ -21,7 +21,7 @@ mod py;
 use std::sync::{Arc, Mutex};
 
 use core::builder::{self, DocMetadata};
-use core::emitter::{emit_docs, emit_docs_to};
+use core::emitter::{emit_doc_to, emit_docs, emit_docs_to, is_empty_block_scalar};
 use core::types::{YamlNode, drop_yaml_node_iterative};
 use py::convert::{
     extract_yaml_node, node_to_doc, parse_stream, parse_stream_first, parse_text, parse_text_first,
@@ -227,28 +227,37 @@ fn do_dump_all(
     };
     let second = items.next().transpose()?;
     let multiple = second.is_some();
-
+    // Only the first document's successor is known here. Later documents are
+    // emitted as pulled, as if followed; the one emission shape that depends on
+    // it — an empty block scalar at the document root — instead waits for its
+    // successor before it is written.
     match sink {
         EmitSink::String => {
             let mut out = String::with_capacity(256);
             let (node, mut meta) = extract_doc_and_meta(&first, schema)?;
             meta.explicit_start |= multiple;
-            emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut out)
+            emit_doc_to(&node, &meta, indent, &mut out, multiple)
                 .expect("writing to String is infallible");
             drop_yaml_node_iterative(node);
 
-            if let Some(item) = second {
+            let mut pending = second;
+            loop {
+                let item = match pending.take() {
+                    Some(item) => item,
+                    None => match items.next().transpose()? {
+                        Some(item) => item,
+                        None => break,
+                    },
+                };
                 let (node, mut meta) = extract_doc_and_meta(&item, schema)?;
                 meta.explicit_start = true;
-                emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut out)
-                    .expect("writing to String is infallible");
-                drop_yaml_node_iterative(node);
-            }
-            for item in items {
-                let item = item?;
-                let (node, mut meta) = extract_doc_and_meta(&item, schema)?;
-                meta.explicit_start = true;
-                emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut out)
+                let followed = if is_empty_block_scalar(&node) {
+                    pending = items.next().transpose()?;
+                    pending.is_some()
+                } else {
+                    true
+                };
+                emit_doc_to(&node, &meta, indent, &mut out, followed)
                     .expect("writing to String is infallible");
                 drop_yaml_node_iterative(node);
             }
@@ -259,24 +268,29 @@ fn do_dump_all(
 
             let (node, mut meta) = extract_doc_and_meta(&first, schema)?;
             meta.explicit_start |= multiple;
-            let _ = emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut writer);
+            let _ = emit_doc_to(&node, &meta, indent, &mut writer, multiple);
             let result = writer.finish();
             drop_yaml_node_iterative(node);
             result?;
 
-            if let Some(item) = second {
+            let mut pending = second;
+            loop {
+                let item = match pending.take() {
+                    Some(item) => item,
+                    None => match items.next().transpose()? {
+                        Some(item) => item,
+                        None => break,
+                    },
+                };
                 let (node, mut meta) = extract_doc_and_meta(&item, schema)?;
                 meta.explicit_start = true;
-                let _ = emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut writer);
-                let result = writer.finish();
-                drop_yaml_node_iterative(node);
-                result?;
-            }
-            for item in items {
-                let item = item?;
-                let (node, mut meta) = extract_doc_and_meta(&item, schema)?;
-                meta.explicit_start = true;
-                let _ = emit_docs_to(std::slice::from_ref(&node), &[meta], indent, &mut writer);
+                let followed = if is_empty_block_scalar(&node) {
+                    pending = items.next().transpose()?;
+                    pending.is_some()
+                } else {
+                    true
+                };
+                let _ = emit_doc_to(&node, &meta, indent, &mut writer, followed);
                 let result = writer.finish();
                 drop_yaml_node_iterative(node);
                 result?;

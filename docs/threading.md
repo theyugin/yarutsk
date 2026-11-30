@@ -6,7 +6,7 @@ A single `Schema` instance can be shared read-only across threads as long as you
 
 Individual `YamlMapping` / `YamlSequence` / `YamlScalar` instances follow the same rule as plain Python `dict` / `list`: they are not protected against concurrent mutation from multiple threads. Either scope one instance per thread or serialise access externally.
 
-CPython 3.14t is supported and published as a separate wheel. Importing yarutsk
+CPython 3.14t and 3.15t are supported and published as separate wheels. Importing yarutsk
 does not re-enable the GIL. CI exercises the full test suite on Linux, macOS,
 and Windows with the GIL disabled; the focused
 [`tests/test_threading.py`](https://github.com/theyugin/yarutsk/blob/main/tests/test_threading.py)

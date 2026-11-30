@@ -1,6 +1,6 @@
 [package]
 name = "yarutsk"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 description = "A YAML round-trip library that preserves comments and insertion order"
 license = "MIT"
@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 indexmap = "2"
-pyo3 = { version = "0.29", features = ["indexmap", "multiple-pymethods"] }
+pyo3 = { version = "0.30", features = ["indexmap", "multiple-pymethods"] }
 arraydeque = "0.5"
 base64 = "0.23"
 

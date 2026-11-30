@@ -14,11 +14,11 @@ Pre-built wheels are published for:
 
 | OS | Architectures | Python |
 |---|---|---|
-| Linux | `x86_64`, `aarch64` | 3.12, 3.13, 3.14, 3.14t |
-| macOS (universal2) | `x86_64`, `arm64` | 3.12, 3.13, 3.14, 3.14t |
-| Windows | `x86_64`, `arm64` | 3.12, 3.13, 3.14, 3.14t |
+| Linux | `x86_64`, `aarch64` | 3.12, 3.13, 3.14, 3.14t, 3.15, 3.15t |
+| macOS (universal2) | `x86_64`, `arm64` | 3.12, 3.13, 3.14, 3.14t, 3.15, 3.15t |
+| Windows | `x86_64`, `arm64` | 3.12, 3.13, 3.14, 3.14t, 3.15, 3.15t |
 
-The `3.14t` artifacts target free-threaded CPython. They keep the GIL disabled
+The `3.14t` and `3.15t` artifacts target free-threaded CPython. They keep the GIL disabled
 when yarutsk is imported and follow the sharing rules in [Thread safety](threading.md).
 
 ## From source

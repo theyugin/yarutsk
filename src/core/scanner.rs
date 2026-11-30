@@ -48,7 +48,7 @@ pub enum TScalarStyle {
 /// A location in a yaml document.
 #[derive(Clone, Copy, PartialEq, Debug, Eq)]
 pub struct Marker {
-    /// The index (in chars) in the input string.
+    /// The index (in bytes) in the input string.
     index: usize,
     /// The line (1-indexed).
     line: usize,
@@ -2555,7 +2555,12 @@ impl<T: Iterator<Item = char>> Scanner<T> {
     /// An indentation is not added if we are inside a flow level or if the last indent is already
     /// a non-block indent.
     fn roll_one_col_indent(&mut self) {
-        if self.flow_level == 0 && self.indents.last().is_some_and(|x| x.needs_block_end) {
+        if self.flow_level == 0
+            && self
+                .indents
+                .last()
+                .is_some_and(|indent| indent.needs_block_end)
+        {
             self.indents.push(Indent {
                 indent: self.indent,
                 needs_block_end: false,

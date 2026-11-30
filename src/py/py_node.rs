@@ -18,7 +18,9 @@ use pyo3::prelude::*;
 use super::style_parse::parse_yaml_version;
 use crate::core::types::DocMetadata;
 
-#[pyclass(name = "YamlNode", subclass, skip_from_py_object)]
+// `FromPyObject` is intentionally not implemented for the abstract base (the
+// PyO3 0.30 default); the concrete subclasses opt in with `from_py_object`.
+#[pyclass(name = "YamlNode", subclass)]
 #[derive(Default, Clone)]
 pub struct PyYamlNode {
     /// Document-level metadata for this node's document. Only the root's
