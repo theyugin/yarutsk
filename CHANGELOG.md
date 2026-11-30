@@ -21,7 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Internal
 - Vendored yaml-rust2 v0.11.0 → v0.13.2; the patch is one hunk smaller.
-- Fixed the Rust 1.99 `clippy::assert_is_empty` lint that broke the `Rust lint` CI job.
+- Fixed the `clippy::assert_is_empty` (Rust 1.99) and `used_underscore_items` (Rust 1.100) lints that broke the `Rust lint` CI job.
 - Emission fixed point validated on ~98M mutated inputs with no failures (previously ~1,600 per million); every reported fuzz crash has a regression test. The weekly fuzz job remains the final arbiter.
 
 ## [0.9.1] - 2026-09-05

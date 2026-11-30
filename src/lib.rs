@@ -430,6 +430,8 @@ fn dumps_all(
 /// The yarutsk module (private implementation, re-exported via `yarutsk/__init__.py`).
 // PyO3 0.29 defaults to this setting, but keep the declaration explicit: the
 // release matrix tests and publishes native free-threaded CPython wheels.
+// The name must equal the extension module name; `#[pymodule]` references it.
+#[allow(clippy::used_underscore_items)]
 #[pymodule(gil_used = false)]
 fn _yarutsk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("YarutskError", m.py().get_type::<YarutskError>())?;
